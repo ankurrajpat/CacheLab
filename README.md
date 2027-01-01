@@ -1,5 +1,7 @@
 # CacheLab — CPU Cache Simulator
 
+**[Live Demo](https://ankurrajpat.github.io/CacheLab/)** — configure the cache and run traces in your browser.
+
 Trace-driven simulator of a two-level CPU cache hierarchy (L1 → L2 → main
 memory), written in C++17 with no external dependencies. Built to study how
 cache geometry and policies affect hit rate and average memory access time
