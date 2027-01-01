@@ -1,0 +1,5 @@
+build/
+cache-sim
+test_cache
+*.o
+traces/*.trace
