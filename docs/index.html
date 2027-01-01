@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>CacheLab — CPU Cache Simulator</title>
+<style>
+:root{color-scheme:dark}*{box-sizing:border-box}body{margin:0;font-family:system-ui,-apple-system,Segoe UI,sans-serif;background:#0d1117;color:#e6edf3}
+main{max-width:980px;margin:auto;padding:32px 20px 56px}h1{font-size:40px;margin:0}h1 span{color:#58a6ff}.sub{color:#9da7b3;line-height:1.6}
+.card{background:#161b22;border:1px solid #30363d;border-radius:14px;padding:20px;margin:18px 0}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:14px}label{font-size:13px;color:#9da7b3;display:block}
+select,button{width:100%;margin-top:6px;padding:11px;border-radius:8px;border:1px solid #30363d;background:#0d1117;color:#e6edf3;font-size:15px}
+button{background:#238636;border:0;font-weight:700;cursor:pointer}button:hover{background:#2ea043}
+.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px}.stat{background:#0d1117;border:1px solid #30363d;border-radius:10px;padding:14px}
+.stat b{font-size:26px;display:block}.stat span{color:#9da7b3;font-size:13px}
+table{width:100%;border-collapse:collapse}th,td{padding:9px;border-bottom:1px solid #30363d;text-align:right}th:first-child,td:first-child{text-align:left}
+.bar{height:14px;background:#30363d;border-radius:7px;overflow:hidden}.bar i{display:block;height:100%;background:#58a6ff}
+a{color:#58a6ff}code{background:#21262d;padding:2px 6px;border-radius:5px}.note{color:#9da7b3;font-size:14px;line-height:1.6}
+</style></head><body><main>
+<h1>Cache<span>Lab</span></h1>
+<p class="sub">Interactive demo of a trace-driven two-level CPU cache simulator (L1 → L2 → memory), ported from the C++17 original. Change the geometry, pick a workload, and see how locality drives hit rate and AMAT.</p>
+
+<section class="card"><div class="grid">
+<label>Workload trace<select id="trace"><option value="sequential">Sequential scan</option><option value="loop">Loop (16 KB working set)</option><option value="matmul" selected>Matmul 64×64 (i-k-j)</option><option value="random">Random over 1 MB</option></select></label>
+<label>L1 size<select id="size"><option value="4096">4 KB</option><option value="8192">8 KB</option><option value="16384">16 KB</option><option value="32768" selected>32 KB</option><option value="65536">64 KB</option></select></label>
+<label>Associativity<select id="assoc"><option>1</option><option>2</option><option>4</option><option selected>8</option><option>16</option></select></label>
+<label>Block size<select id="block"><option>16</option><option>32</option><option selected>64</option><option>128</option></select></label>
+<label>Replacement<select id="policy"><option value="LRU" selected>LRU</option><option value="FIFO">FIFO</option></select></label>
+<label>&nbsp;<button id="run">Run simulation</button></label>
+</div><p class="note">Fixed: L2 256 KB, 8-way, 64 B blocks, write-back/write-allocate. Latencies L1=1, L2=12, memory=200 cycles. AMAT = 1 + L1 miss rate × (12 + L2 local miss rate × 200).</p></section>
+
+<section class="card"><div class="stats" id="stats"></div>
+<p>L1 hit rate</p><div class="bar"><i id="bar" style="width:0%"></i></div>
+<table><thead><tr><th>Level</th><th>Accesses</th><th>Hits</th><th>Misses</th><th>Hit rate</th><th>Evictions</th><th>Writebacks</th></tr></thead><tbody id="rows"></tbody></table>
+<p class="note" id="insight"></p></section>
+
+<section class="card"><h2>How it works</h2><p class="note">Addresses split into <code>tag | index | offset</code>. Each line tracks valid/dirty bits plus LRU (<code>last_used</code>) and FIFO (<code>inserted</code>) timestamps — a hit updates only <code>last_used</code>, which is exactly why LRU and FIFO diverge. Dirty L1 evictions are written into the non-inclusive L2; dirty L2 evictions go to memory. Traces are generated in your browser with the same patterns as <code>scripts/gen_trace.py</code> in the repo (random uses a seeded PRNG, so numbers are reproducible).</p>
+<p><a href="https://github.com/ankurrajpat/CacheLab">View the C++ source on GitHub →</a></p></section>
+</main>
+<script>
+"use strict";
+class Cache{
+ constructor(size,block,assoc,policy){this.block=block;this.assoc=assoc;this.policy=policy;
+  this.sets=Array.from({length:size/(block*assoc)},()=>Array.from({length:assoc},()=>({valid:false,dirty:false,tag:0,last:0,ins:0})));
+  this.clock=0;this.s={accesses:0,hits:0,misses:0,evictions:0,writebacks:0};}
+ access(addr,write){this.s.accesses++;this.clock++;
+  const idx=Math.floor(addr/this.block)%this.sets.length, tag=Math.floor(addr/(this.block*this.sets.length));
+  const set=this.sets[idx];
+  for(const l of set)if(l.valid&&l.tag===tag){this.s.hits++;l.last=this.clock;if(write)l.dirty=true;return{hit:true};}
+  this.s.misses++;
+  let v=set.find(l=>!l.valid);
+  if(!v){v=set.reduce((a,b)=>((this.policy==="LRU"?a.last:a.ins)<=(this.policy==="LRU"?b.last:b.ins)?a:b));this.s.evictions++;}
+  const evictedDirty=v.valid&&v.dirty, evictedAddr=evictedDirty?(v.tag*this.sets.length+idx)*this.block:0;
+  if(evictedDirty)this.s.writebacks++;
+  v.valid=true;v.tag=tag;v.dirty=!!write;v.last=this.clock;v.ins=this.clock;
+  return{hit:false,evictedDirty,evictedAddr};}
+}
+function mulberry32(a){return function(){a|=0;a=a+0x6D2B79F5|0;let t=Math.imul(a^a>>>15,1|a);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296;}}
+function genTrace(name){const t=[];
+ if(name==="sequential"){for(let i=0;i<20000;i++)t.push([0x100000+i*8,false]);}
+ else if(name==="loop"){for(let p=0;p<20;p++)for(let i=0;i<2048;i++)t.push([0x200000+i*8,i%16===0]);}
+ else if(name==="matmul"){const n=64;for(let i=0;i<n;i++)for(let k=0;k<n;k++){t.push([0x300000+(i*n+k)*8,false]);for(let j=0;j<n;j++){t.push([0x310000+(k*n+j)*8,false]);t.push([0x320000+(i*n+j)*8,true]);}}}
+ else{const r=mulberry32(42);for(let i=0;i<50000;i++)t.push([0x400000+Math.floor(r()*131072)*8,r()<0.25]);}
+ return t;}
+function simulate(trace,size,block,assoc,policy){
+ const l1=new Cache(size,block,assoc,policy), l2=new Cache(256*1024,64,8,policy);
+ for(const [addr,w] of trace){const r=l1.access(addr,w);
+  if(r.evictedDirty)l2.access(r.evictedAddr,true);
+  if(!r.hit)l2.access(addr,false);}
+ const l1mr=l1.s.misses/l1.s.accesses, l2mr=l2.s.accesses?l2.s.misses/l2.s.accesses:0;
+ return{l1:l1.s,l2:l2.s,amat:1+l1mr*(12+l2mr*200)};}
+const fmt=n=>n.toLocaleString("en-IN"), pct=x=>(100*x).toFixed(2)+"%";
+function run(){
+ const name=document.getElementById("trace").value;
+ const r=simulate(genTrace(name),+document.getElementById("size").value,+document.getElementById("block").value,+document.getElementById("assoc").value,document.getElementById("policy").value);
+ const l1hr=r.l1.hits/r.l1.accesses, l2hr=r.l2.accesses?r.l2.hits/r.l2.accesses:0;
+ document.getElementById("stats").innerHTML=
+  `<div class="stat"><b>${pct(l1hr)}</b><span>L1 hit rate</span></div>
+   <div class="stat"><b>${pct(l2hr)}</b><span>L2 hit rate (local)</span></div>
+   <div class="stat"><b>${r.amat.toFixed(3)}</b><span>AMAT (cycles)</span></div>
+   <div class="stat"><b>${fmt(r.l1.accesses)}</b><span>Accesses</span></div>`;
+ document.getElementById("bar").style.width=(100*l1hr)+"%";
+ const row=(n,s)=>`<tr><td>${n}</td><td>${fmt(s.accesses)}</td><td>${fmt(s.hits)}</td><td>${fmt(s.misses)}</td><td>${pct(s.accesses?s.hits/s.accesses:0)}</td><td>${fmt(s.evictions)}</td><td>${fmt(s.writebacks)}</td></tr>`;
+ document.getElementById("rows").innerHTML=row("L1",r.l1)+row("L2",r.l2);
+ const notes={sequential:"Streaming has spatial locality only: 1 compulsory miss per block, L2 never helps because nothing is reused.",
+  loop:"The 16 KB working set fits in a 32 KB L1 — try 4 KB and watch L2 absorb the misses.",
+  matmul:"i-k-j order reuses B and C rows. Sweep associativity at 32 KB: the hit rate is non-monotonic, because more ways means fewer sets.",
+  random:"No locality: both levels mostly miss and AMAT approaches memory latency. LRU barely beats FIFO here."};
+ document.getElementById("insight").textContent=notes[name];}
+if(typeof document!=="undefined"){document.getElementById("run").addEventListener("click",run);run();}
+if(typeof module!=="undefined")module.exports={Cache,genTrace,simulate};
+</script></body></html>
